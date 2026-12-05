@@ -929,6 +929,12 @@ pub fn download_args(
         let section = format!("*{}-{}", seconds(*from), seconds(*to));
         push(&["--download-sections", &section]);
     }
+    // A part is read by FFmpeg, each stream over one long connection: one the site closes early
+    // (YouTube's, now and then) is taken up again where it ended, not ended there (which left
+    // the rest without its sound, and FFmpeg saying all went well)
+    if !request.sections.is_empty() {
+        push(&["--downloader-args", &format!("ffmpeg_i:{RECONNECT}")]);
+    }
     // Cut exactly (a video's picture made again where it's cut: with the fastest encoder there
     // is, at a high quality); else the streams as they are, cut at the keyframes (fast, and as
     // good as the original). Sound is cut exactly as it is.
@@ -1021,11 +1027,49 @@ fn kill_tree(mut child: Child) {
     let _ = child.wait();
 }
 
+/// FFmpeg's input options for a stream over the network: taken up again where the connection
+/// ended (closed early, a server's error), not ended there
+pub const RECONNECT: &str = "-reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_on_http_error 4xx,5xx -reconnect_delay_max 5";
+
+/// Said where a part's sound ends before its picture does (see `sound_cut_short`)
+const CUT_SHORT: &str = "ERROR: The sound ended early: the site cut its stream short";
+
+/// Where a stream of a file ends (s, its last timestamp: FFmpeg reads it through, as it is); none
+/// if there's no such stream
+fn stream_end(ffmpeg: &Path, file: &Path, stream: &str) -> Option<f64> {
+    let output = command(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
+        .arg(file)
+        .args(["-map", stream, "-c", "copy", "-f", "null", "-progress", "pipe:1", "-nostats", "-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("out_time_us="))
+        .filter_map(|us| us.trim().parse::<f64>().ok())
+        .last()
+        .map(|us| us / 1e6)
+}
+
+/// A video whose sound ends well before its picture (a stream cut short, the rest silent)
+pub fn sound_cut_short(ffmpeg: &Path, file: &Path) -> bool {
+    match (stream_end(ffmpeg, file, "0:v:0"), stream_end(ffmpeg, file, "0:a:0")) {
+        (Some(picture), Some(sound)) => sound < picture - 2.0,
+        _ => false,
+    }
+}
+
 /// The site refused FFmpeg its stream: "403 Forbidden" (FFmpeg's code for it, as yt-dlp tells it:
 /// AVERROR_HTTP_FORBIDDEN, -858797304, or 3436169992 as Windows says it)
 pub fn refused(log: &str) -> bool {
     let lower = log.to_lowercase();
-    lower.contains("3436169992")
+    lower.contains("the sound ended early")
+        || lower.contains("3436169992")
         || lower.contains("-858797304")
         || lower.contains("403 forbidden")
         || lower.contains("http error 403")
@@ -1554,7 +1598,7 @@ pub async fn ytdlp_download(
             let mut args = common_args(&ffmpeg, deno.as_deref(), &request.cookies, &cookies_file);
             args.extend(download_args(request, &out, encoder)?);
             let mut files: Vec<String> = Vec::new();
-            let ended = run(&binary, &id, &args, &running, |line| {
+            let mut ended = run(&binary, &id, &args, &running, |line| {
                 let (progress, file) = read_line(line);
                 tell(progress);
                 if let Some(file) = file {
@@ -1563,6 +1607,21 @@ pub async fn ytdlp_download(
                     }
                 }
             })?;
+            // A part's sound that ends before its picture: a failure (tried again, see below),
+            // not a video that's silent from there on
+            let made = files.first().cloned().or_else(|| media_in(&out).into_iter().next());
+            if let (true, true, true, Some(made)) = (
+                !request.sections.is_empty() && request.kind == "video",
+                ended.code == 0,
+                !ended.cancelled,
+                made,
+            ) {
+                if sound_cut_short(&ffmpeg, Path::new(&made)) {
+                    ended.code = 1;
+                    ended.log.push('\n');
+                    ended.log.push_str(CUT_SHORT);
+                }
+            }
             Ok::<_, String>((ended, files))
         };
         let fresh = || {
@@ -1648,7 +1707,7 @@ pub async fn ytdlp_download(
                 let _ = fs::remove_file(&source);
                 files = if ended.code == 0 && !ended.cancelled {
                     note = Some(
-                        "YouTube refused the part on its own: all of it downloaded, the part cut out here"
+                        "YouTube didn't give the part whole on its own: all of it downloaded, the part cut out here"
                             .to_string(),
                     );
                     vec![target.to_string_lossy().into_owned()]
@@ -1836,7 +1895,9 @@ mod tests {
         let fast = joined(&download_args(&r, Path::new("/out"), &software_encoder()).unwrap());
         assert!(fast.contains("--download-sections *60.000-90.000"));
         assert!(!fast.contains("--force-keyframes-at-cuts"), "{fast}");
-        assert!(!fast.contains("--downloader-args"), "{fast}");
+        assert!(!fast.contains("ffmpeg_o:"), "{fast}");
+        // (each stream taken up again where its connection ended)
+        assert!(fast.contains(&format!("--downloader-args ffmpeg_i:{RECONNECT}")), "{fast}");
         assert!(fast.contains("--concurrent-fragments 4"));
         r.exact_cuts = true;
         let exact = joined(&download_args(&r, Path::new("/out"), &software_encoder()).unwrap());
@@ -1872,13 +1933,16 @@ mod tests {
         assert!(!whole.contains("--remux-video"), "{whole}");
         assert!(!whole.contains("--embed-thumbnail"), "{whole}");
         assert!(!whole.contains("--downloader-args"), "{whole}");
+        assert!(!whole.contains("-reconnect"), "{whole}");
         // A part at the keyframes: as it is, in an MKV (made the MP4 for editing after)
         r.sections = vec![[60.0, 90.0]];
         r.exact_cuts = false;
         let fast = joined(&download_args(&r, Path::new("/out"), &software_encoder()).unwrap());
         assert!(fast.contains("--merge-output-format mkv"), "{fast}");
         assert!(!fast.contains("--force-keyframes-at-cuts"), "{fast}");
-        assert!(!fast.contains("--downloader-args"), "{fast}");
+        assert!(!fast.contains("ffmpeg_o:"), "{fast}");
+        // (each stream taken up again where its connection ended)
+        assert!(fast.contains(&format!("--downloader-args ffmpeg_i:{RECONNECT}")), "{fast}");
         // A part cut exactly: made the MP4 for editing as it's cut (x264, not the graphics card's)
         r.exact_cuts = true;
         let part = joined(&download_args(&r, Path::new("/out"), &fast_encoder_stub()).unwrap());
@@ -1889,6 +1953,37 @@ mod tests {
             "{part}"
         );
         assert!(!part.contains("h264_nvenc"), "{part}");
+    }
+
+    /// A part whose sound ends before its picture is known (a stream cut short); one with both
+    /// to its end isn't
+    #[test]
+    fn a_sound_cut_short_is_known() {
+        let ffmpeg = Path::new("/usr/bin/ffmpeg");
+        if !ffmpeg.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("stosufy-short-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, sound: &str| {
+            let path = dir.join(name);
+            let ok = Command::new(ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg("testsrc2=s=64x36:r=10:d=10")
+                .args(["-f", "lavfi", "-i", sound, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            path
+        };
+        let short = make("short.mkv", "sine=f=440:d=4");
+        let whole = make("whole.mkv", "sine=f=440:d=10");
+        assert!(sound_cut_short(ffmpeg, &short));
+        assert!(!sound_cut_short(ffmpeg, &whole));
+        assert!(refused(CUT_SHORT));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
