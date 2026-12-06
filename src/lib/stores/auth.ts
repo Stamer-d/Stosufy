@@ -5,7 +5,7 @@ import { goto } from '$app/navigation';
 import { user } from './user';
 import { getStosufyUser } from '../api';
 import type { Keys, User } from '../types';
-import { offline, isNetworkError, noteNetworkError, whenOnline } from './network';
+import { offline, isNetworkError, noteNetworkError, whenOnline, withinTime } from './network';
 
 export const keyStore = writable<Keys>({
 	access_token: '',
@@ -114,24 +114,25 @@ export function refreshToken(refreshToken: string) {
 const REFRESH_WITHIN = 20_000;
 
 async function requestRefresh(refreshToken: string) {
-	// (an answer that doesn't come, as on a connection dead since the computer slept: given up
-	// on. Every request waits for this one, so the app would show nothing until restarted)
-	const timeout = new AbortController();
-	const timer = setTimeout(() => timeout.abort(), REFRESH_WITHIN);
 	try {
-		const response = await fetch('https://osu.ppy.sh/oauth/token', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({
-				client_id: clientId,
-				client_secret: clientSecret,
-				refresh_token: refreshToken,
-				grant_type: 'refresh_token'
-			}),
-			signal: timeout.signal
-		});
+		// (an answer that doesn't come, as on a connection dead since the computer slept: given
+		// up on, as no connection. Every request waits for this one, and the app started
+		// waits for the login: without a user it shows no navigation and no playlists)
+		const response = await withinTime(REFRESH_WITHIN, (signal) =>
+			fetch('https://osu.ppy.sh/oauth/token', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					client_id: clientId,
+					client_secret: clientSecret,
+					refresh_token: refreshToken,
+					grant_type: 'refresh_token'
+				}),
+				signal
+			})
+		);
 		if (!response.ok) {
 			return null;
 		}
@@ -147,8 +148,6 @@ async function requestRefresh(refreshToken: string) {
 	} catch (error) {
 		console.error('Error refreshing token:', error);
 		throw error;
-	} finally {
-		clearTimeout(timer);
 	}
 }
 

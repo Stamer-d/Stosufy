@@ -16,6 +16,28 @@ export function isNetworkError(error: unknown) {
 	);
 }
 
+/**
+ * `request` given up on when it hasn't answered within `ms` (as on a connection dead since the
+ * computer slept: it would wait for ever). It fails then with "timed out", which counts as no
+ * connection (see isNetworkError): the app goes on offline and tries again, rather than waiting
+ * or taking it for a login turned down.
+ */
+export async function withinTime<T>(
+	ms: number,
+	request: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+	const timeout = new AbortController();
+	const timer = setTimeout(() => timeout.abort(), ms);
+	try {
+		return await request(timeout.signal);
+	} catch (error) {
+		if (timeout.signal.aborted) throw new Error(`The connection timed out (${ms / 1000} s)`);
+		throw error;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** Notes a failed connection: the app goes offline until a check gets through again */
 export function noteNetworkError(error: unknown) {
 	if (isNetworkError(error)) setOffline(true);
