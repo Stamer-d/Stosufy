@@ -110,7 +110,14 @@ export function refreshToken(refreshToken: string) {
 	return refreshing;
 }
 
+/** osu!'s answer to a refresh: given up on after this long (see requestRefresh) */
+const REFRESH_WITHIN = 20_000;
+
 async function requestRefresh(refreshToken: string) {
+	// (an answer that doesn't come, as on a connection dead since the computer slept: given up
+	// on. Every request waits for this one, so the app would show nothing until restarted)
+	const timeout = new AbortController();
+	const timer = setTimeout(() => timeout.abort(), REFRESH_WITHIN);
 	try {
 		const response = await fetch('https://osu.ppy.sh/oauth/token', {
 			method: 'POST',
@@ -122,7 +129,8 @@ async function requestRefresh(refreshToken: string) {
 				client_secret: clientSecret,
 				refresh_token: refreshToken,
 				grant_type: 'refresh_token'
-			})
+			}),
+			signal: timeout.signal
 		});
 		if (!response.ok) {
 			return null;
@@ -139,6 +147,8 @@ async function requestRefresh(refreshToken: string) {
 	} catch (error) {
 		console.error('Error refreshing token:', error);
 		throw error;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
