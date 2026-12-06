@@ -1,6 +1,7 @@
 import { fetch } from '@tauri-apps/plugin-http';
 import { get } from 'svelte/store';
 import { keyStore, freshToken } from './stores/auth';
+import { withinTime } from './stores/network';
 import type { MapSet, Playlist, PlaylistSongInfo, User } from './types';
 
 // Trailing slash: nginx redirects /v2 to /v2/, which turns the POST into a GET
@@ -42,15 +43,13 @@ export async function graphql<T>(
 	const own = token && token === get(keyStore).access_token;
 	if (own) headers.Authorization = `Bearer ${await freshToken()}`;
 	// (an answer that doesn't come, as on a connection dead since the computer slept: given up
-	// on, not waited for for ever; files can take longer to send)
-	const send = () => {
-		if (typeof body !== 'string') return fetch(API_URL, { method: 'POST', headers, body });
-		const timeout = new AbortController();
-		const timer = setTimeout(() => timeout.abort(), ANSWER_WITHIN);
-		return fetch(API_URL, { method: 'POST', headers, body, signal: timeout.signal }).finally(() =>
-			clearTimeout(timer)
-		);
-	};
+	// on as no connection, not waited for for ever; files can take longer to send)
+	const send = () =>
+		typeof body === 'string'
+			? withinTime(ANSWER_WITHIN, (signal) =>
+					fetch(API_URL, { method: 'POST', headers, body, signal })
+				)
+			: fetch(API_URL, { method: 'POST', headers, body });
 	let response = await send();
 	if (own && response.status === 401 && typeof body === 'string') {
 		headers.Authorization = `Bearer ${await freshToken(true)}`;

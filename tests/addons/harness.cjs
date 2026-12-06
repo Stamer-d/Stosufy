@@ -165,9 +165,14 @@ function tauri({ online, writes }) {
  * none yet), with which the app starts online and syncs; without it the app starts offline.
  * Returns the page, its errors, and what was saved to the account since (`sent`). `scale`: 2
  * for sharp pictures of it. `writes`: files written are kept (window.__written), not refused.
- * `allow`: the URLs that go out to the network (FFmpeg's core, say).
+ * `allow`: the URLs that go out to the network (FFmpeg's core, say). `hang`: the URLs that never
+ * answer (a connection dead since the computer slept). `expired`: the osu! token ran out (it's
+ * renewed at the start).
  */
-async function start(browser, { stored = null, account, scale = 1, writes = false, allow } = {}) {
+async function start(
+	browser,
+	{ stored = null, account, scale = 1, writes = false, allow, hang, expired = false } = {}
+) {
 	const online = account !== undefined;
 	const context = await browser.newContext({
 		viewport: { width: 1440, height: 900 },
@@ -179,6 +184,8 @@ async function start(browser, { stored = null, account, scale = 1, writes = fals
 	let remote = account ?? null;
 	await context.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (route) => {
 		const request = route.request();
+		// (no answer, ever)
+		if (hang?.test(request.url())) return;
 		if (allow?.test(request.url())) return route.continue();
 		if (!online || request.url() !== API) return route.abort();
 		const { query = '', variables = {} } = JSON.parse(request.postData() ?? '{}');
@@ -203,7 +210,7 @@ async function start(browser, { stored = null, account, scale = 1, writes = fals
 	// (a page of the same origin first: the saved data has to be there before the app starts)
 	await page.goto(BASE + '/logo.png');
 	await page.evaluate(
-		async ({ stored, user }) => {
+		async ({ stored, user, expired }) => {
 			localStorage.setItem('stosufy-last-user', JSON.stringify(user));
 			const db = await new Promise((resolve, reject) => {
 				const request = indexedDB.open('stosufy', 1);
@@ -214,14 +221,14 @@ async function start(browser, { stored = null, account, scale = 1, writes = fals
 			const tx = db.transaction('stores', 'readwrite');
 			const keys = { access_token: 'token', refresh_token: 'refresh', sessionKey: '' };
 			tx.objectStore('stores').put(
-				{ ...keys, expiry_time: Date.now() + 1e9 },
+				{ ...keys, expiry_time: expired ? Date.now() - 1000 : Date.now() + 1e9 },
 				'keyStore.json/store'
 			);
 			if (stored) tx.objectStore('stores').put(stored, 'userData.json/user');
 			await new Promise((resolve) => (tx.oncomplete = resolve));
 			db.close();
 		},
-		{ stored, user: USER }
+		{ stored, user: USER, expired }
 	);
 	await page.goto(BASE + '/');
 	await page.waitForURL('**/home', { timeout: 60000 });
