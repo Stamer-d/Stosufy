@@ -6,6 +6,9 @@ import type { MapSet, Playlist, PlaylistSongInfo, User } from './types';
 // Trailing slash: nginx redirects /v2 to /v2/, which turns the POST into a GET
 export const API_URL = 'https://api.stamer-d.de/v2/';
 
+/** The API's answer: given up on after this long (files aside) */
+const ANSWER_WITHIN = 30_000;
+
 /**
  * Sends a GraphQL request to the Stamer API, authenticated with the osu! access token.
  * Files are sent as a GraphQL multipart request, mapped to the given variable names.
@@ -38,10 +41,20 @@ export async function graphql<T>(
 	// The user's own token: renewed if it ran out, and once more if the API turns it down
 	const own = token && token === get(keyStore).access_token;
 	if (own) headers.Authorization = `Bearer ${await freshToken()}`;
-	let response = await fetch(API_URL, { method: 'POST', headers, body });
+	// (an answer that doesn't come, as on a connection dead since the computer slept: given up
+	// on, not waited for for ever; files can take longer to send)
+	const send = () => {
+		if (typeof body !== 'string') return fetch(API_URL, { method: 'POST', headers, body });
+		const timeout = new AbortController();
+		const timer = setTimeout(() => timeout.abort(), ANSWER_WITHIN);
+		return fetch(API_URL, { method: 'POST', headers, body, signal: timeout.signal }).finally(() =>
+			clearTimeout(timer)
+		);
+	};
+	let response = await send();
 	if (own && response.status === 401 && typeof body === 'string') {
 		headers.Authorization = `Bearer ${await freshToken(true)}`;
-		response = await fetch(API_URL, { method: 'POST', headers, body });
+		response = await send();
 	}
 	const result = await response.json().catch(() => null);
 	if (!result || result.errors?.length) {

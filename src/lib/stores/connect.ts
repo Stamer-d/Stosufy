@@ -193,8 +193,38 @@ export function connectQueue(songs: MapSet[], index: number): ConnectQueue | nul
 // --- The connection ---------------------------------------------------------------------
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 20000, 30000];
+/** Still not back after all of those: tried again this often, never given up */
+const RETRY_EVERY = 60_000;
 /** The device that plays also sends where it is this often (the others' clocks drift) */
 const HEARTBEAT = 15_000;
+/** How often it looks whether the connection is still alive */
+const WATCH_EVERY = 15_000;
+/** A watch this much later than due: the computer slept (its connections may be dead) */
+const SLEPT = 60_000;
+/** With the server's keep-alives: silence this long means the connection died */
+const SILENCE = 90_000;
+/** The server's answer to (re)connecting: given up on after this long */
+const ANSWER_WITHIN = 30_000;
+
+/**
+ * `request` with its own signal: aborted with `signal`, and when it hasn't answered within
+ * `ms` (it fails then). Only its answer is timed, not reading the stream after it.
+ */
+async function withTimeout<T>(
+	signal: AbortSignal,
+	ms: number,
+	request: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+	const own = new AbortController();
+	const abort = () => own.abort();
+	signal.addEventListener('abort', abort, { once: true });
+	const timer = setTimeout(abort, ms);
+	try {
+		return await request(own.signal);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 const SUBSCRIPTION = `subscription ($deviceId: String!, $name: String!, $kind: String!, $mcp: Boolean) {
 	connect(deviceId: $deviceId, name: $name, kind: $kind, mcp: $mcp) {
@@ -217,6 +247,12 @@ let queueVersion = -1;
 let lastCommand = 0;
 /** The first state after (re)connecting is looked at differently (see receive) */
 let fresh = true;
+/** Connected before (a later connection is a reconnection: what changed meanwhile is loaded) */
+let connectedBefore = false;
+/** When the connection last said anything (a state or the server's keep-alive) */
+let lastHeard = 0;
+/** The server keeps the stream alive with comments (then silence means it died) */
+let keepsAlive = false;
 
 /** The server's clock now (ms) */
 export const serverNow = () => Date.now() + (clockOffsets.length ? Math.max(...clockOffsets) : 0);
@@ -270,10 +306,28 @@ export function useConnectPlayer(own: ConnectPlayer, desktop: boolean) {
 		const state = get(connect);
 		if (state.status === 'live' && state.activeDeviceId === device?.id) report(false, true);
 	}, HEARTBEAT);
-	// Back on the screen (a phone): the connection may have broken off meanwhile
+	// A connection can die without a word (the computer slept, the network changed): it then
+	// waits for ever, and nothing the server says arrives (Claude's changes, the other
+	// devices). Connected again after a sleep, when the network is back, and when the server's
+	// keep-alives stop.
+	let watched = Date.now();
+	setInterval(() => {
+		const now = Date.now();
+		const slept = now - watched > WATCH_EVERY + SLEPT;
+		watched = now;
+		if (!token) return;
+		const status = get(connect).status;
+		const silent = status === 'live' && keepsAlive && now - lastHeard > SILENCE;
+		if (slept || silent) start();
+	}, WATCH_EVERY);
+	if (typeof window !== 'undefined')
+		window.addEventListener('online', () => {
+			if (token) start();
+		});
+	// Back on the screen (a phone, the app's window): the connection may have broken off
 	if (typeof document !== 'undefined')
 		document.addEventListener('visibilitychange', () => {
-			if (!document.hidden && get(connect).status === 'error' && token) start();
+			if (!document.hidden && get(connect).status !== 'live' && token) start();
 		});
 }
 
@@ -294,42 +348,52 @@ function stop() {
 /** Reads the server-sent events; reconnects when the stream drops */
 async function stream(signal: AbortSignal, attempt: number) {
 	try {
-		const response = await fetch(api.API_URL, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Accept: 'text/event-stream',
-				Authorization: `Bearer ${await freshToken()}`
-			},
-			body: JSON.stringify({
-				query: SUBSCRIPTION,
-				variables: {
-					deviceId: device!.id,
-					name: device!.name,
-					kind: device!.kind,
-					mcp: canRunClaude
-				}
-			}),
-			signal
-		});
+		// (an answer that doesn't come, as after a sleep: given up on, tried again)
+		const response = await withTimeout(signal, ANSWER_WITHIN, async (attemptSignal) =>
+			fetch(api.API_URL, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Accept: 'text/event-stream',
+					Authorization: `Bearer ${await freshToken()}`
+				},
+				body: JSON.stringify({
+					query: SUBSCRIPTION,
+					variables: {
+						deviceId: device!.id,
+						name: device!.name,
+						kind: device!.kind,
+						mcp: canRunClaude
+					}
+				}),
+				signal: attemptSignal
+			})
+		);
 		if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
 		fresh = true;
 		queueVersion = -1;
 		lastSent = '';
 		lastQueue = '';
+		lastHeard = Date.now();
+		keepsAlive = false;
+		let first = true;
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let buffer = '';
 		for (;;) {
 			const { value, done } = await reader.read();
 			if (done) break;
+			if (signal.aborted) return;
+			lastHeard = Date.now();
 			buffer += decoder.decode(value, { stream: true });
 			let end: number;
 			while ((end = buffer.indexOf('\n\n')) !== -1) {
 				const event = buffer.slice(0, end);
 				buffer = buffer.slice(end + 2);
-				const data = event
-					.split('\n')
+				const lines = event.split('\n');
+				// (a comment: the server keeping the stream alive)
+				if (lines.some((line) => line.startsWith(':'))) keepsAlive = true;
+				const data = lines
 					.filter((line) => line.startsWith('data:'))
 					.map((line) => line.slice(5).trim())
 					.join('\n');
@@ -339,6 +403,16 @@ async function stream(signal: AbortSignal, attempt: number) {
 				if (message.data?.connect) {
 					attempt = 0;
 					receive(message.data.connect);
+					if (first) {
+						first = false;
+						// Back after the connection broke off: what Claude changed meanwhile (its
+						// word about that went nowhere) is loaded now
+						if (connectedBefore)
+							void Promise.resolve(
+								handlers.get('refresh')?.({ what: ['playlists', 'favourites'] })
+							).catch(() => {});
+						connectedBefore = true;
+					}
 				}
 			}
 		}
@@ -348,11 +422,11 @@ async function stream(signal: AbortSignal, attempt: number) {
 		console.warn('Connect:', error);
 		// (another device may still play: the player here shows that until it's back)
 		connect.update((state) => ({ ...state, status: 'connecting' }));
-		if (attempt >= RECONNECT_DELAYS.length) {
+		// Not back after a while: said so, and tried again now and then (never given up: the
+		// network may come back long after)
+		if (attempt >= RECONNECT_DELAYS.length)
 			connect.set({ ...OFF, status: 'error', deviceId: device?.id ?? '' });
-			return;
-		}
-		await new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAYS[attempt]));
+		await new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAYS[attempt] ?? RETRY_EVERY));
 		if (!signal.aborted) stream(signal, attempt + 1);
 	}
 }
