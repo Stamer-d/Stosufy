@@ -10,6 +10,7 @@
 	import CopyButton from '../files/CopyButton.svelte';
 	import Formats from '../files/Formats.svelte';
 	import Dropdown from '../files/Dropdown.svelte';
+	import SizeLimit from '../files/SizeLimit.svelte';
 	import { ms } from '../files/motion.ts';
 	import { dragOut } from '../files/dragout.ts';
 	import { pickFiles } from '../files/picked.ts';
@@ -59,22 +60,6 @@
 		['balanced', 'Balanced'],
 		['best', 'Best quality']
 	];
-	const MB = 1024 * 1024;
-	const LIMITS = [
-		[0, 'Any size'],
-		[8 * MB, 'Up to 8 MB'],
-		[10 * MB, 'Up to 10 MB (Discord)'],
-		[25 * MB, 'Up to 25 MB'],
-		[50 * MB, 'Up to 50 MB'],
-		[100 * MB, 'Up to 100 MB']
-	];
-	/** The size limits to choose from (and one set otherwise, as it is) */
-	let limitOptions = $derived([
-		...LIMITS.map(([bytes, text]) => ({ value: bytes, label: String(text) })),
-		...(LIMITS.some(([bytes]) => bytes === $options.maxBytes)
-			? []
-			: [{ value: $options.maxBytes, label: `Up to ${size($options.maxBytes)}` }])
-	]);
 	const EDITABLE = new Set(['image', 'audio', 'video']);
 
 	let input = $state();
@@ -245,10 +230,7 @@
 				{/if}
 			</div>
 			<div class="flex flex-wrap items-center gap-2">
-				<Dropdown
-					label="Size limit"
-					icon="icon-[mingcute--arrow-down-line]"
-					options={limitOptions}
+				<SizeLimit
 					value={$options.maxBytes}
 					onchange={(value) => options.update((all) => ({ ...all, maxBytes: value }))}
 				/>

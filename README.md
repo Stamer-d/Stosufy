@@ -53,8 +53,8 @@ its button in the title bar.
   departures, the ISS and webcams on one live map, and widgets of them for the home screen.
 - 🔁 **File converter.** Pictures, sound, video, data and text into other formats (PNG, JPG, WebP,
   GIF, ICO, PDF, MP3, FLAC, Opus, MP4, WebM, JSON, YAML, TOML, CSV, XML, Markdown, HTML and more)
-  with one click, many files at once, under a size limit if you like (10 MB for Discord), tags and
-  covers kept, ZIPs packed and unpacked. Saved to `Stosufy/Converted`.
+  with one click, many files at once, under a size limit if you like (20 MB for Discord, or any
+  other), tags and covers kept, ZIPs packed and unpacked. Saved to `Stosufy/Converted`.
 - ✂️ **File editor.** Cut songs and videos on their waveform, fade them, make them louder, faster
   or slower, turn and mirror videos, turn, mirror and crop pictures, and save them in any format.
   Saved to `Stosufy/Edited`.

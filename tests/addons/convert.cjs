@@ -622,6 +622,10 @@ async function pick(at, target) {
 		]);
 		await page.waitForSelector('li[aria-label="clip.mp4"]');
 		check(
+			'an own size limit kept: shown in its field',
+			(await page.inputValue('input[aria-label="Own size limit in MB"]')) === '0.15'
+		);
+		check(
 			'with a size limit: its own format first, to make it smaller',
 			(await offered(row('clip.mp4')))[0] === 'mp4' &&
 				/Smaller MP4/.test(await row('clip.mp4').locator('[data-target="mp4"]').innerText())

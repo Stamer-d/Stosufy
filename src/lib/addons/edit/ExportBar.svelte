@@ -3,7 +3,8 @@
 	// Stosufy/Edited) or Replace original (its file itself, the old one to the trash: asked
 	// first). While it's saved: how far, and Stop.
 	import Dropdown from '../files/Dropdown.svelte';
-	import { LIMITS, sizeLimit } from './limit.ts';
+	import SizeLimit from '../files/SizeLimit.svelte';
+	import { sizeLimit } from './limit.ts';
 
 	/**
 	 * @type {{
@@ -112,13 +113,7 @@
 				value={format?.value}
 				onchange={(value) => (chosen = value)}
 			/>
-			<Dropdown
-				label="Size limit"
-				icon="icon-[mingcute--arrow-down-line]"
-				options={LIMITS}
-				value={$sizeLimit}
-				onchange={(value) => sizeLimit.set(value)}
-			/>
+			<SizeLimit value={$sizeLimit} onchange={(value) => sizeLimit.set(value)} />
 			{@render children?.()}
 			<div class="ml-auto flex flex-wrap items-center gap-2">
 				{#if original && onreplace}

@@ -344,10 +344,28 @@ const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name)
 				.getAttribute('style')
 		)
 	);
-	await page.click('[role="combobox"][aria-label^="Size limit:"]');
-	await page.click(
-		'[role="listbox"][aria-label="Size limit"] [role="option"][data-value="8388608"]'
+	// (an own size, typed: it starts at Discord's)
+	const limitKept = () => page.evaluate(() => Number(localStorage.getItem('stosufy-edit-limit')));
+	const own = 'input[aria-label="Own size limit in MB"]';
+	check('no field for an own size until it is chosen', !(await page.locator(own).count()));
+	await pick(page, 'Size limit', 'own');
+	check(
+		"an own size limit: starts at Discord's 20 MB, ready to type",
+		(await page.inputValue(own)) === '20' &&
+			(await limitKept()) === 20 * 1024 * 1024 &&
+			(await page.locator(own).evaluate((input) => input === document.activeElement))
 	);
+	await page.fill(own, '9,5');
+	check('9,5 MB typed with a comma', (await limitKept()) === 9.5 * 1024 * 1024);
+	await page.fill(own, 'abc');
+	check(
+		'no number: marked, the limit stays as it was',
+		(await page.getAttribute(own, 'aria-invalid')) === 'true' &&
+			(await limitKept()) === 9.5 * 1024 * 1024
+	);
+	await page.locator(own).blur();
+	check('left: it shows the limit there is', (await page.inputValue(own)) === '9.5');
+	await page.fill(own, '8');
 	await exportAs(page, 'mp3');
 	await saved('noise (edited).mp3');
 	const limited = (await written('noise (edited).mp3')).length;
