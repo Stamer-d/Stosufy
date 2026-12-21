@@ -101,7 +101,8 @@ export async function checkSessionKey(sessionKey: string): Promise<SessionKeyChe
 let refreshing: Promise<any> | null = null;
 
 /**
- * Gets new tokens with the refresh token: null when osu! turns it down. Refreshes that
+ * Gets new tokens with the refresh token: null when osu! turns it down (it throws without a
+ * connection, or when osu! has trouble). Refreshes that
  * overlap share one request (osu! hands out a new refresh token each time, so a second
  * request with the old one would be turned down).
  */
@@ -133,9 +134,10 @@ async function requestRefresh(refreshToken: string) {
 				signal
 			})
 		);
-		if (!response.ok) {
-			return null;
-		}
+		// Turned down (400, 401): logged out. Anything else is osu! having trouble, no reason to
+		// log in again
+		if (response.status === 400 || response.status === 401) return null;
+		if (!response.ok) throw new Error(`osu! has trouble (HTTP ${response.status})`);
 		const data = await response.json();
 		keyStore.update((current) => ({
 			...current,
@@ -240,13 +242,8 @@ export async function exchangeCode(code: string) {
 }
 
 export async function checkAccessToken(shouldPush = true, round = 0): Promise<boolean> {
-	if (round > 1) {
-		console.log('Token refresh failed');
-		if (shouldPush) {
-			goto('/login', { replaceState: true });
-		}
-		return false;
-	}
+	// osu! just gave a new token, and still no user: that's the API having trouble, not the login
+	if (round > 1) throw new Error('The user could not be loaded');
 
 	let tokens = get(keyStore);
 	if (!tokens.access_token) {
@@ -288,10 +285,12 @@ function scheduleTokenRefresh() {
 		if (!get(offline)) {
 			try {
 				if (await refreshToken(get(keyStore).refresh_token)) return scheduleTokenRefresh();
-				// Turned down by osu! (or it has trouble): not asked again every minute
+				// Turned down by osu!: not asked again every minute
 				retryIn = 10 * 60 * 1000;
-			} catch {
-				// No connection; refreshToken already logs the error
+			} catch (error) {
+				// No connection (refreshToken already logs the error), or osu! has trouble: that
+				// isn't asked again every minute either
+				if (!isNetworkError(error)) retryIn = 10 * 60 * 1000;
 			}
 		}
 		refreshTimer = setTimeout(scheduleTokenRefresh, retryIn);
@@ -314,16 +313,37 @@ function followTokens() {
 	});
 }
 
-/** Starts the app without a connection: with the last user and the songs on this computer */
-function startOffline() {
+/** How long until the login is tried again when osu! or the API had trouble at the start */
+const LOGIN_AGAIN_AFTER = 60_000;
+
+/**
+ * The app starts on the home page; logged in again later on (the connection back), it stays on
+ * the page that's open
+ */
+let opened = false;
+function openHome() {
+	if (opened) return;
+	opened = true;
+	goto('/home', { replaceState: true });
+}
+
+/**
+ * Starts the app without the login checked (no connection, or osu! or the API has trouble):
+ * with the last user and the songs on this computer
+ */
+function startWithLastUser() {
 	try {
 		const last = localStorage.getItem(LAST_USER);
 		if (last && !get(user)?.id) user.set(JSON.parse(last));
 	} catch {
 		// No saved user: the app still works with the downloaded songs
 	}
-	goto('/home', { replaceState: true });
-	// Logged in properly once the connection is back
+	openHome();
+	// Logged in properly once the connection is back, or in a moment
+	if (!get(offline)) {
+		setTimeout(startTokenRefresh, LOGIN_AGAIN_AFTER);
+		return;
+	}
 	const stop = whenOnline(() => {
 		stop();
 		startTokenRefresh();
@@ -338,21 +358,23 @@ export async function startTokenRefresh() {
 		goto('/login', { replaceState: true });
 		return;
 	}
-	if (get(offline)) return startOffline();
+	if (get(offline)) return startWithLastUser();
 	try {
+		// Ran out (they last a day): renewed first
 		if (get(keyStore).expiry_time < Date.now()) {
 			const refreshed = await refreshToken(get(keyStore).refresh_token);
 			if (refreshed == null) {
 				goto('/login', { replaceState: true });
 				return;
 			}
-		} else if (!(await checkAccessToken())) {
-			return;
 		}
+		// This loads the user too, so also with a token just renewed: without a user the app
+		// shows no navigation and no playlists
+		if (!(await checkAccessToken())) return;
 	} catch (error) {
+		console.error('Could not check the login:', error);
 		noteNetworkError(error);
-		if (get(offline) || isNetworkError(error)) return startOffline();
-		throw error;
+		return startWithLastUser();
 	}
-	goto('/home', { replaceState: true });
+	openHome();
 }

@@ -3,6 +3,7 @@
 const { chromium } = require('playwright');
 const BASE = 'http://127.0.0.1:5289';
 const API = 'https://api.stamer-d.de/v2/';
+const OSU_TOKEN = 'https://osu.ppy.sh/oauth/token';
 const USER = { id: 1, username: 'tester', avatar_url: null };
 
 /** Runs in the page before the app: what the app asks Tauri for */
@@ -167,11 +168,25 @@ function tauri({ online, writes }) {
  * for sharp pictures of it. `writes`: files written are kept (window.__written), not refused.
  * `allow`: the URLs that go out to the network (FFmpeg's core, say). `hang`: the URLs that never
  * answer (a connection dead since the computer slept). `expired`: the osu! token ran out (it's
- * renewed at the start).
+ * renewed at the start). `renewal`: osu!'s answer to that (an HTTP status; 200: new tokens).
+ * `apiStatus`: the API's answers (500 and up: it has trouble). `playlists`: the account's.
+ * `lands`: the page the app starts on.
  */
 async function start(
 	browser,
-	{ stored = null, account, scale = 1, writes = false, allow, hang, expired = false } = {}
+	{
+		stored = null,
+		account,
+		scale = 1,
+		writes = false,
+		allow,
+		hang,
+		expired = false,
+		renewal,
+		apiStatus = 200,
+		playlists,
+		lands = 'home'
+	} = {}
 ) {
 	const online = account !== undefined;
 	const context = await browser.newContext({
@@ -187,11 +202,19 @@ async function start(
 		// (no answer, ever)
 		if (hang?.test(request.url())) return;
 		if (allow?.test(request.url())) return route.continue();
+		const headers = { 'access-control-allow-origin': '*' };
+		if (renewal && request.url() === OSU_TOKEN) {
+			const tokens = { access_token: 'renewed', refresh_token: 'next', expires_in: 86400 };
+			return route.fulfill({ status: renewal, headers, json: renewal === 200 ? tokens : {} });
+		}
 		if (!online || request.url() !== API) return route.abort();
+		if (apiStatus !== 200) return route.fulfill({ status: apiStatus, headers, body: 'Trouble' });
 		const { query = '', variables = {} } = JSON.parse(request.postData() ?? '{}');
 		let data = null;
 		if (query.includes('getStosufyUser {'))
 			data = { getStosufyUser: { stosufyId: 1, osuProfile: USER } };
+		else if (playlists && query.includes('getStosufyPlaylists {'))
+			data = { getStosufyPlaylists: playlists };
 		else if (query.includes('getStosufySettings')) data = { getStosufySettings: remote };
 		else if (query.includes('saveStosufySettings')) {
 			remote = { settings: variables.settings, updatedAt: (remote?.updatedAt ?? 0) + 1 };
@@ -200,7 +223,7 @@ async function start(
 		}
 		await route.fulfill({
 			contentType: 'application/json',
-			headers: { 'access-control-allow-origin': '*' },
+			headers,
 			body: JSON.stringify(data ? { data } : { errors: [{ message: 'Not in the mock' }] })
 		});
 	});
@@ -231,8 +254,9 @@ async function start(
 		{ stored, user: USER, expired }
 	);
 	await page.goto(BASE + '/');
-	await page.waitForURL('**/home', { timeout: 60000 });
-	await page.waitForSelector('button[aria-label="Add-ons"]', { timeout: 60000 });
+	await page.waitForURL(`**/${lands}`, { timeout: 60000 });
+	if (lands === 'home')
+		await page.waitForSelector('button[aria-label="Add-ons"]', { timeout: 60000 });
 	return { page, context, errors, sent };
 }
 

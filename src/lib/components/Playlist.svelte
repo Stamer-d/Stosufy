@@ -56,19 +56,8 @@
 		}
 	});
 
-	async function getPlaylist() {
-		let playlist_list = [];
-		try {
-			playlist_list = await getPlaylists($keyStore.access_token);
-		} catch (error) {
-			// Offline: the playlists as they were the last time
-			noteNetworkError(error);
-			const kept = await offlineLibrary();
-			playlist_list = (kept?.playlists ?? []).filter((p) => Number(p.id) > 0);
-			if (kept?.saved) savedPlaylists.set(kept.saved);
-			if (!kept) console.error('Could not load the playlists:', error);
-		}
-
+	/** The library's list: the downloads and liked songs, then the user's `own` playlists */
+	function showPlaylists(own) {
 		const downloadedSongsPlaylist = {
 			id: -1,
 			title: 'Downloaded Songs',
@@ -79,9 +68,30 @@
 			updated_at: null,
 			public: false
 		};
-
 		// Liked Songs come right after the downloads (their count once they're loaded)
-		$playlists = [downloadedSongsPlaylist, likedPlaylist($favourites.length), ...playlist_list];
+		$playlists = [downloadedSongsPlaylist, likedPlaylist($favourites.length), ...own];
+	}
+
+	/** The playlists as they were the last time, from the copy on this computer */
+	async function showKeptPlaylists() {
+		const kept = await offlineLibrary();
+		if (kept?.saved) savedPlaylists.set(kept.saved);
+		showPlaylists((kept?.playlists ?? []).filter((p) => Number(p.id) > 0));
+		return !!kept;
+	}
+
+	async function getPlaylist() {
+		// Offline: the copy right away, not only once the request is given up on (up to half a
+		// minute on a dead connection). Only offline: online what's shown is kept as the copy
+		if ($offline && !$playlists.length) showKeptPlaylists();
+		try {
+			showPlaylists(await getPlaylists($keyStore.access_token));
+		} catch (error) {
+			noteNetworkError(error);
+			// The API has trouble: loaded again with the next login (see startTokenRefresh)
+			if (!$offline) lastUserId = null;
+			if (!(await showKeptPlaylists())) console.error('Could not load the playlists:', error);
+		}
 		loadAllPlaylistSongs();
 		loadFavourites().catch(
 			(error) => !$offline && console.error('Could not load the liked songs:', error)
