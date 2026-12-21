@@ -30,6 +30,12 @@ function tauri({ online, writes }) {
 				((window.__listeners ??= {})[args.event] ??= []).push(args.handler);
 				return next++;
 			}
+			// (what goes to the other windows and the tray: kept, and handed to a test's page for
+			// them; window.__tray: the app has its icon there)
+			if (cmd === 'plugin:event|emit_to') return void window.__toWindow?.(args);
+			if (cmd === 'tray_available') return !!window.__tray;
+			if (/^(tray_update|app_quit|main_show|mini_|plugin:window\|(hide|destroy|close)$)/.test(cmd))
+				return void (window.__asked ??= []).push({ cmd, args });
 			if (writes && cmd === 'plugin:path|join') return args.paths.join('/');
 			if (writes && cmd === 'plugin:path|basename') return args.path.split('/').pop();
 			if (cmd.startsWith('plugin:path|')) return '/home/tester';
@@ -170,7 +176,7 @@ function tauri({ online, writes }) {
  * answer (a connection dead since the computer slept). `expired`: the osu! token ran out (it's
  * renewed at the start). `renewal`: osu!'s answer to that (an HTTP status; 200: new tokens).
  * `apiStatus`: the API's answers (500 and up: it has trouble). `playlists`: the account's.
- * `lands`: the page the app starts on.
+ * `lands`: the page the app starts on. `before`: runs in the page before the app.
  */
 async function start(
 	browser,
@@ -185,7 +191,8 @@ async function start(
 		renewal,
 		apiStatus = 200,
 		playlists,
-		lands = 'home'
+		lands = 'home',
+		before
 	} = {}
 ) {
 	const online = account !== undefined;
@@ -195,6 +202,7 @@ async function start(
 		permissions: ['clipboard-read', 'clipboard-write']
 	});
 	await context.addInitScript(tauri, { online, writes });
+	if (before) await context.addInitScript(before);
 	const sent = [];
 	let remote = account ?? null;
 	await context.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (route) => {
@@ -278,4 +286,4 @@ async function saved(page) {
 	});
 }
 
-module.exports = { chromium, start, saved };
+module.exports = { chromium, start, saved, BASE };

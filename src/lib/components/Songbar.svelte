@@ -28,6 +28,7 @@
 	import ModSelect from './ModSelect.svelte';
 	import SleepTimer from './SleepTimer.svelte';
 	import { isFavourite, toggleFavourite } from '#lib/stores/favourites.ts';
+	import { miniOpen, toggleMini } from '#lib/stores/background.ts';
 	import ConnectDevices from './ConnectDevices.svelte';
 	import { connect, remote, positionOf, DEVICE_ICONS } from '#lib/stores/connect.ts';
 
@@ -312,6 +313,15 @@
 					{/if}
 				</button>
 			{/if}
+			<button
+				title={$miniOpen ? 'Close the mini player' : 'Mini player'}
+				aria-label="Mini player"
+				aria-pressed={$miniOpen}
+				class="{ICON_BUTTON} {$miniOpen ? 'text-primary-500' : 'text-white/60 hover:text-white'}"
+				onclick={toggleMini}
+			>
+				<span class="icon-[tabler--picture-in-picture] size-5"></span>
+			</button>
 			<ConnectDevices />
 			<!-- In narrow windows the volume opens above the button -->
 			<div class="relative group/volume flex items-center gap-2">

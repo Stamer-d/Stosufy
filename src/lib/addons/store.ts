@@ -7,7 +7,7 @@ import { goto } from '$app/navigation';
 import { userSettings, updateUserSettings } from '../stores/user';
 import { showToast } from '../stores/toast';
 import { ADDONS, addonById } from './registry';
-import { openOverlay } from './overlay';
+import { openOverlay, windowHidden } from './overlay';
 import type { Addon } from './types';
 
 let last: Addon[] = [];
@@ -108,8 +108,14 @@ export const overlayViews = derived(
 	[] as OverlayView[]
 );
 
-/** A view is open that covers the whole app (which isn't drawn under it) */
-export const appHidden = derived(overlayViews, ($views) => $views.some((view) => view.hidesApp));
+/**
+ * The app isn't seen, and not drawn: a view is open that covers all of it, or its window is
+ * closed to the tray
+ */
+export const appHidden = derived(
+	[overlayViews, windowHidden],
+	([$views, $hidden]) => $hidden || $views.some((view) => view.hidesApp)
+);
 
 /** Everything an add-on is made of, loaded (so it opens at once, also without a connection) */
 function load(addon: Addon) {

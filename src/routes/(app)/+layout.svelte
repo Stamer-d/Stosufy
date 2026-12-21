@@ -1,5 +1,5 @@
 <script>
-	import '../app.css';
+	import '../../app.css';
 	import Songbar from '#lib/components/Songbar.svelte';
 	import Playlist from '#lib/components/Playlist.svelte';
 	import { onMount } from 'svelte';
@@ -10,8 +10,6 @@
 	import { page } from '$app/state';
 	import { beforeNavigate, afterNavigate } from '$app/navigation';
 	import { startTokenRefresh } from '#lib/stores/auth.ts';
-	import { flushMapData } from '#lib/stores/data.ts';
-	import { flushHistory } from '#lib/stores/history.ts';
 	import { startMediaSession } from '#lib/stores/mediaSession.ts';
 	import { startConnect } from '#lib/stores/connectDesktop.ts';
 	import Titlebar from '#lib/components/Titlebar.svelte';
@@ -22,8 +20,8 @@
 	import OsuProfileImport from '#lib/components/OsuProfileImport.svelte';
 	import FriendsPanel from '#lib/components/FriendsPanel.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import { friendsPanelOpen, goOffline } from '#lib/stores/friends.ts';
-	import { getCurrentWindow } from '@tauri-apps/api/window';
+	import { friendsPanelOpen } from '#lib/stores/friends.ts';
+	import { startBackground } from '#lib/stores/background.ts';
 	import { startKeybinds } from '#lib/stores/keybinds.ts';
 	import { startSettingsSync } from '#lib/stores/settingsSync.ts';
 	import { startHitsounds } from '#lib/hitsounds/player.ts';
@@ -138,12 +136,8 @@
 		getCurrent()
 			.then(fromLinks)
 			.catch(() => {});
-		// Friends see you go offline right away instead of after a few minutes
-		getCurrentWindow()
-			.onCloseRequested(async () => {
-				await Promise.all([goOffline(), flushMapData(), flushHistory()]);
-			})
-			.catch(() => {});
+		// Closing the window (to the tray, or quitting), the tray's menu and the mini player
+		startBackground();
 		await startTokenRefresh();
 		updateShowUI();
 	});

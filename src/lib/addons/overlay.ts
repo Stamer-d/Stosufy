@@ -18,3 +18,6 @@ export function overlayOpen(id: string): Writable<boolean> {
 			openOverlay.update((current) => (fn(current === id) ? id : current === id ? null : current))
 	};
 }
+
+/** The app's window is closed to the tray (see stores/background.ts): nothing of it is seen */
+export const windowHidden = writable(false);

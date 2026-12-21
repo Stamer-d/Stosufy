@@ -9,6 +9,11 @@ import {
 
 export async function notifyDone(title: string, body: string) {
 	if (typeof document !== 'undefined' && document.hasFocus()) return;
+	await notifySystem(title, body);
+}
+
+/** A notification of the system, whatever is being looked at */
+export async function notifySystem(title: string, body: string) {
 	try {
 		let allowed = await isPermissionGranted();
 		if (!allowed) allowed = (await requestPermission()) === 'granted';

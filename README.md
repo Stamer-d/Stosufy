@@ -29,6 +29,8 @@ and Dash levels.
 - 📱 **Your devices together.** As in Spotify: play on your computer and control it from your
   phone (play, pause, skip, seek, its volume, songs to play), or the other way around, and move
   the song from one to the other, going on where it was.
+- 🪟 **Always there.** Close the window and the music plays on from the system tray, and a mini
+  player stays on top of your other windows.
 
 ### Add-ons
 

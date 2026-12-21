@@ -26,6 +26,7 @@
 	import { keyStore, sessionKeyNeeded, freshToken } from '#lib/stores/auth.ts';
 	import { showToast } from '#lib/stores/toast.ts';
 	import { NOTIFICATION_KINDS, notify } from '#lib/stores/notifications.ts';
+	import { closesToTray, miniOpen, toggleMini, trayAvailable } from '#lib/stores/background.ts';
 	import VisibilityPicker from './VisibilityPicker.svelte';
 	import KeybindSettings from './KeybindSettings.svelte';
 	import HitsoundSettings from './HitsoundSettings.svelte';
@@ -48,6 +49,7 @@
 			importOsuFolder(folder);
 		}
 	}
+	const isMac = /Mac/i.test(navigator.userAgent);
 	/** @type {import('#lib/types.ts').PlaybackMod[]} */
 	const MOD_OPTIONS = ['NM', 'HT', 'DC', 'DT', 'NC'];
 	let crossfade = $derived($userSettings.settings?.crossfade ?? 0);
@@ -440,6 +442,28 @@
 						$userSettings.settings?.stream ?? false,
 						(checked) => updateUserSettings({ stream: checked })
 					)}
+				</section>
+				<section>
+					{@render heading('In the background')}
+					{#if $trayAvailable}
+						{@render toggle(
+							'Keep playing when the window is closed',
+							isMac
+								? 'Closing the window leaves Stosufy in the menu bar, with the song and its controls. Quit it there.'
+								: 'Closing the window leaves Stosufy in the system tray, with the song and its controls. Quit it with a right-click on its icon.',
+							closesToTray($userSettings.settings),
+							(checked) => updateUserSettings({ closeToTray: checked })
+						)}
+					{/if}
+					<div class="flex items-center justify-between gap-4 {$trayAvailable ? 'mt-3' : ''}">
+						<span>
+							<span class="block font-semibold text-white">Mini player</span>
+							<span class="block text-xs text-secondary-600"
+								>The song in a small window that stays on top of the others. Also in the song bar.</span
+							>
+						</span>
+						<Button onclick={toggleMini}>{$miniOpen ? 'Close' : 'Open'}</Button>
+					</div>
 				</section>
 				<section>
 					{@render heading('Equalizer')}

@@ -4,6 +4,7 @@ mod clipboard;
 mod fetch;
 mod ffmpeg;
 pub mod mcp;
+mod tray;
 mod ytdlp;
 
 /// Opened by Claude (see mcp.rs): the window starts minimized instead of in front
@@ -20,11 +21,8 @@ pub fn run() {
             if in_background(&argv) {
                 return;
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            // (also out of the tray)
+            tray::show_main(app);
         }))
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -47,6 +45,12 @@ pub fn run() {
         .manage(ffmpeg::FfmpegState::default())
         .manage(clipboard::ClipboardState::default())
         .manage(ytdlp::YtdlpState::default())
+        .manage(tray::TrayState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                tray::on_window_destroyed(window.app_handle(), window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             ffmpeg::ffmpeg_status,
             ffmpeg::ffmpeg_install,
@@ -74,10 +78,17 @@ pub fn run() {
             mcp::mcp_reply,
             mcp::mcp_claude_desktop,
             mcp::mcp_connect_claude_desktop,
-            mcp::mcp_disconnect_claude_desktop
+            mcp::mcp_disconnect_claude_desktop,
+            tray::tray_available,
+            tray::tray_update,
+            tray::app_quit,
+            tray::main_show,
+            tray::mini_toggle,
+            tray::mini_resize
         ])
         .setup(|app| {
             mcp::setup(app.handle());
+            tray::setup(app.handle());
             if in_background(&std::env::args().collect::<Vec<_>>()) {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.minimize();
@@ -99,11 +110,15 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|app, event| {
+        .run(|app, event| match event {
             // (a conversion that's still running ends with the app)
-            if let tauri::RunEvent::Exit = event {
+            tauri::RunEvent::Exit => {
                 app.state::<ffmpeg::FfmpegState>().stop_all();
                 app.state::<ytdlp::YtdlpState>().stop_all();
             }
+            // macOS: a click on the Dock icon brings the window back
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => tray::show_main(app),
+            _ => {}
         });
 }

@@ -11,7 +11,13 @@ import { LEGACY_ADDONS } from '../addons/legacy';
 import type { Settings } from '../types';
 
 /** Settings that belong to the device, not the account */
-const DEVICE_ONLY: (keyof Settings)[] = ['volume', 'muted', 'skinsFolder', 'osuFolder'];
+const DEVICE_ONLY: (keyof Settings)[] = [
+	'volume',
+	'muted',
+	'skinsFolder',
+	'osuFolder',
+	'closeToTray'
+];
 const SAVE_AFTER = 2000;
 
 function shared(settings: Settings = {}) {

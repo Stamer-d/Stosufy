@@ -5,6 +5,7 @@ import { derived, get, writable } from 'svelte/store';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { userSettings, updateUserSettings } from './user';
 import { setVolume, toggleMute, DEFAULT_VOLUME } from './mixer';
+import { toggleMini } from './background';
 import { goto } from '$app/navigation';
 import { toggleHitsounds } from '../hitsounds/player';
 import {
@@ -33,7 +34,8 @@ export type KeybindAction =
 	| 'queue'
 	| 'focusMode'
 	| 'lyrics'
-	| 'hitsounds';
+	| 'hitsounds'
+	| 'miniPlayer';
 
 export type KeybindScope = 'app' | 'global';
 
@@ -55,7 +57,8 @@ export const KEYBIND_ACTIONS: { id: KeybindAction; label: string; group: string 
 	{ id: 'search', label: 'Search', group: 'App' },
 	{ id: 'queue', label: 'Show queue', group: 'App' },
 	{ id: 'lyrics', label: 'Lyrics', group: 'App' },
-	{ id: 'focusMode', label: 'Focus mode', group: 'App' }
+	{ id: 'focusMode', label: 'Focus mode', group: 'App' },
+	{ id: 'miniPlayer', label: 'Mini player', group: 'App' }
 ];
 
 export const DEFAULT_KEYBINDS: Record<KeybindScope, Record<KeybindAction, Keybind>> = {
@@ -74,7 +77,8 @@ export const DEFAULT_KEYBINDS: Record<KeybindScope, Record<KeybindAction, Keybin
 		queue: 'KeyQ',
 		focusMode: 'KeyF',
 		lyrics: 'KeyL',
-		hitsounds: 'KeyH'
+		hitsounds: 'KeyH',
+		miniPlayer: 'KeyP'
 	},
 	global: {
 		playPause: 'MediaPlayPause',
@@ -91,7 +95,8 @@ export const DEFAULT_KEYBINDS: Record<KeybindScope, Record<KeybindAction, Keybin
 		queue: null,
 		focusMode: null,
 		lyrics: null,
-		hitsounds: null
+		hitsounds: null,
+		miniPlayer: null
 	}
 };
 
@@ -221,6 +226,7 @@ const ACTIONS: Record<KeybindAction, Handler> = {
 	queue: () => queuePanelOpen.update((open) => !open),
 	lyrics: () => toggleLyrics(),
 	hitsounds: () => toggleHitsounds(),
+	miniPlayer: () => void toggleMini(),
 	focusMode: () => {
 		if (get(songQueue).audio) focusMode.update((on) => !on);
 	}

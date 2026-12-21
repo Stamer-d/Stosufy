@@ -235,6 +235,8 @@ export interface Settings {
 	gameplayMods?: ('EZ' | 'HD' | 'HR' | 'HT' | 'DT' | 'NC' | 'RX')[];
 	/** Keys to play with: two keys (KeyboardEvent.code) */
 	gameplayKeys?: [string, string];
+	/** Closing the window leaves the music playing in the tray (per device; see background.ts) */
+	closeToTray?: boolean;
 	/** Show Japanese lyrics in romaji (Latin letters) */
 	lyricsRomaji?: boolean;
 	/** Lyrics moved earlier or later (seconds), by song; see lyrics.ts */
