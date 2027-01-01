@@ -25,12 +25,14 @@
 	import { radioKeys } from '../files/radio.ts';
 	import { ms } from '../files/motion.ts';
 	import PartPicker from './PartPicker.svelte';
+	import PlaylistRow from './PlaylistRow.svelte';
 	import { ensureTools, isYouTube, lookUp, tools } from './ytdlp.ts';
 	import { openedLinks, takeLink } from './opened.ts';
 	import { sceneTitle } from './link.ts';
 	import {
 		FOLDER,
 		addDownload,
+		addPlaylist,
 		checkFiles,
 		clearFinished,
 		downloads,
@@ -177,7 +179,11 @@
 	let signedOut = $state('');
 	/** Which of a playlist's videos (null: all) */
 	let items = $state(null);
+	/** Of a link to a video in a playlist: the playlist, not only the video */
+	let whole = $state(false);
+	/** What was looked at last: the link, or the playlist it's in */
 	let looked = '';
+	const lookOf = (url, all) => (all ? `${url} (playlist)` : url);
 
 	/** The scenes on the list, to be started */
 	let readyCount = $derived($downloads.filter((job) => job.status === 'ready').length);
@@ -186,6 +192,29 @@
 	let info = $derived(found.info);
 	let youtube = $derived(info ? isYouTube(info.url) : false);
 	let playlist = $derived(info?.kind === 'playlist');
+	/** The link's a video's in a playlist (or a mix): one or the other, to choose */
+	let inPlaylist = $derived(isInPlaylist(link));
+
+	/** The downloads as they're listed: each, or a playlist's together (in its order) */
+	let rows = $derived.by(() => {
+		/** @type {{ id: string, jobs: import('./jobs.ts').DownloadJob[], group: boolean }[]} */
+		const all = [];
+		const groups = new Map();
+		for (const job of $downloads) {
+			if (!job.group) {
+				all.push({ id: job.id, jobs: [job], group: false });
+				continue;
+			}
+			let row = groups.get(job.group.id);
+			if (!row) {
+				groups.set(job.group.id, (row = { id: job.group.id, jobs: [], group: true }));
+				all.push(row);
+			}
+			row.jobs.push(job);
+		}
+		for (const row of groups.values()) row.jobs.sort((a, b) => a.group.index - b.group.index);
+		return all;
+	});
 
 	// --- What's chosen: the last choice where this link has it, else the best -----------------
 
@@ -276,7 +305,7 @@
 		playlist
 			? [
 					{ value: null, label: `All ${info.count || ''} videos`.replace('  ', ' ') },
-					...[10, 25, 50]
+					...[10, 25, 50, 100]
 						.filter((n) => info.count > n)
 						.map((n) => ({ value: `1-${n}`, label: `The first ${n}` })),
 					{ value: '1', label: 'Only the first' }
@@ -315,16 +344,34 @@
 	let fromLink = $state(0);
 	/** What it did so far, looking at the link (the last: what it does now) */
 	let lookSteps = $state([]);
-	/** A step of looking at `url`, told (each once, in order) */
-	const stepOf = (url) => (step) => {
-		if (looked !== url || lookSteps.includes(step)) return;
+	/** A step of looking at a link (`wanted`), told (each once, in order) */
+	const stepOf = (wanted) => (step) => {
+		if (looked !== wanted || lookSteps.includes(step)) return;
 		lookSteps = [...lookSteps, step];
 	};
 
-	async function look(text = link) {
+	/** A YouTube link to a video in a playlist ("watch?v=…&list=…"), not the playlist's own */
+	function isInPlaylist(url) {
+		if (!isLink(url) || !isYouTube(url.trim())) return false;
+		const { searchParams, pathname } = new URL(url.trim());
+		return !!searchParams.get('list') && pathname !== '/playlist';
+	}
+
+	/** A video in a playlist: only it, or all of the playlist, looked at */
+	function chooseWhole(all) {
+		if (all !== whole || found.state === 'failed') void look(link, all);
+	}
+
+	/** What a link is, looked at; `all`: the playlist its video is in */
+	async function look(text = link, all = false) {
 		const url = text.trim();
-		if (!isLink(url) || url === looked) return;
-		looked = url;
+		const wanted = lookOf(url, all);
+		// (looked at now: not once more, as only the video, for the typing before)
+		clearTimeout(typing);
+		if (!isLink(url) || wanted === looked) return;
+		const before = all && found.state === 'ready' ? found : null;
+		looked = wanted;
+		whole = all;
 		offered = null;
 		used.add(url);
 		found = { state: 'loading' };
@@ -334,17 +381,17 @@
 		try {
 			let result;
 			try {
-				result = await lookUp(url, options.cookies, stepOf(url));
+				result = await lookUp(url, options.cookies, stepOf(wanted), all);
 			} catch (error) {
 				// (the browser's sign-in can't be read: without it, said so)
 				if (!options.cookies || !signInFailed(String(error?.message ?? error))) throw error;
-				if (looked !== url) return;
-				result = await lookUp(url, null, stepOf(url));
+				if (looked !== wanted) return;
+				result = await lookUp(url, null, stepOf(wanted), all);
 				signedOut = (
 					signIns.find((option) => option.value === options.cookies)?.label ?? 'the browser'
 				).replace(/^As in /, '');
 			}
-			if (looked !== url) return;
+			if (looked !== wanted) return;
 			found = { state: 'ready', info: result };
 			// (a link to a time in it: only the part from there, ready to be changed)
 			const at = result.kind === 'video' ? startIn(url) : 0;
@@ -352,9 +399,16 @@
 			part = { on: fromLink > 0, start: fromLink, end: result.duration };
 			items = null;
 		} catch (error) {
-			if (looked !== url) return;
+			if (looked !== wanted) return;
 			const message = String(error?.message ?? error);
 			if (message === 'Stopped') return;
+			// (the playlist can't be opened, a private one, say: the video still can)
+			if (before) {
+				found = before;
+				whole = false;
+				looked = url;
+				return warn(`Couldn't open the playlist: ${message}`);
+			}
 			found = { state: 'failed', error: message };
 			looked = '';
 		}
@@ -365,7 +419,7 @@
 		if (value === ADD_FILE) return void addCookies();
 		if (value === FORGET_FILE) return void forgetCookies();
 		options.cookies = value;
-		if (found.state === 'failed' && isLink(link)) void look();
+		if (found.state === 'failed' && isLink(link)) void look(link, whole);
 	}
 
 	// --- A cookies file (exported from a browser, as cookies.txt): signed in with it --------
@@ -420,7 +474,7 @@
 			);
 			if (found.state === 'failed' && isLink(link)) {
 				looked = '';
-				void look();
+				void look(link, whole);
 			}
 		} catch (error) {
 			showToast(String(error?.message ?? error), 'icon-[mingcute--warning-line]');
@@ -441,6 +495,7 @@
 	let typing;
 	function typed() {
 		clearTimeout(typing);
+		whole = false;
 		if (!link.trim()) {
 			found = { state: 'idle' };
 			looked = '';
@@ -473,23 +528,44 @@
 				: [];
 		// (the name given; a playlist's videos keep their own)
 		const title = (!playlist && fileName.replace(/\s+/g, ' ').trim()) || null;
-		const snapshot = $state.snapshot(info);
-		addDownload(
-			title ? { ...snapshot, title } : snapshot,
-			requestOf(snapshot, {
-				audio,
-				video: choice,
-				height,
-				sections,
-				title,
-				playlist,
-				items,
-				cookies: signedOut ? null : options.cookies
-			})
-		);
+		const { entries, ...snapshot } = $state.snapshot(info);
+		const wanted = {
+			audio,
+			video: choice,
+			height,
+			sections,
+			title,
+			playlist,
+			items,
+			cookies: signedOut ? null : options.cookies
+		};
+		if (playlist && entries) {
+			// (each of its videos a download of its own; "1-10", "1": the first ones)
+			const count = items ? Number(items.split('-').at(-1)) : entries.length;
+			addPlaylist(
+				snapshot.title,
+				entries.slice(0, count).map((entry, i) => {
+					/** @type {import('./ytdlp.ts').LinkInfo} */
+					const video = {
+						...snapshot,
+						...entry,
+						kind: 'video',
+						title: entry.title ?? `Video ${i + 1}`,
+						count: 0,
+						videos: choice ? [$state.snapshot(choice)] : []
+					};
+					return {
+						info: video,
+						request: requestOf(video, { ...wanted, playlist: false, items: null }),
+						index: i + 1
+					};
+				})
+			);
+		} else addDownload(title ? { ...snapshot, title } : snapshot, requestOf(snapshot, wanted));
 		// (ready for the next link)
 		link = '';
 		looked = '';
+		whole = false;
 		fileName = '';
 		found = { state: 'idle' };
 	}
@@ -805,7 +881,7 @@
 					<span class="icon-[mingcute--download-3-line] size-8"></span>Downloader
 				</h1>
 				<p class="mt-1 text-sm text-white/70">
-					YouTube, Twitch and many more: a video, its sound, or just a part.
+					YouTube, Twitch and many more: a video, its sound, just a part, or a whole playlist.
 				</p>
 				{#if $tools.status === 'downloading' || $tools.denoDownloading}
 					<!-- (the first time: all it needs, downloaded at once) -->
@@ -879,7 +955,7 @@
 				aria-label="Link"
 				bind:value={link}
 				oninput={typed}
-				onkeydown={(event) => event.key === 'Enter' && look()}
+				onkeydown={(event) => event.key === 'Enter' && look(link, whole)}
 				onpaste={(event) => {
 					const text = event.clipboardData?.getData('text') ?? '';
 					if (isLink(text)) setTimeout(() => look(text));
@@ -1000,6 +1076,31 @@
 						{/if}
 					</div>
 				</div>
+
+				{#if inPlaylist}
+					<div
+						class="self-start h-10 p-1 flex rounded-lg bg-secondary-300"
+						role="radiogroup"
+						aria-label="The video or its playlist"
+						use:radioKeys
+					>
+						{#each [[false, 'Only this video', 'icon-[mingcute--video-line]'], [true, 'Whole playlist', 'icon-[mingcute--playlist-line]']] as [all, text, icon] (all)}
+							<button
+								class="px-3 flex items-center gap-1.5 rounded-md text-sm font-bold cursor-pointer transition {whole ===
+								all
+									? 'bg-white text-black'
+									: 'text-white/70 hover:text-white hover:bg-white/10'}"
+								role="radio"
+								aria-checked={whole === all}
+								tabindex={whole === all ? 0 : -1}
+								onclick={() => chooseWhole(all)}
+							>
+								<span class="{icon} size-4"></span>
+								{text}
+							</button>
+						{/each}
+					</div>
+				{/if}
 
 				{#if info.live}
 					<p class="flex items-center gap-1.5 text-sm text-amber-200">
@@ -1190,164 +1291,185 @@
 				</div>
 			</div>
 			<ul class="flex flex-col gap-2" aria-label="Downloads">
-				{#each $downloads as job (job.id)}
-					<li
-						class="flex flex-wrap items-center gap-x-4 gap-y-2 p-3 rounded-xl bg-white/[0.04] ring-1 ring-white/5"
-						aria-label={job.info.title}
-						data-status={job.status}
-					>
-						<div class="min-w-0 flex-1 basis-64 flex items-center gap-3">
-							<div
-								class="w-20 aspect-video shrink-0 rounded-md bg-black/40 overflow-hidden grid place-items-center"
-							>
-								{#if job.info.thumbnail}
-									<img
-										src={job.info.thumbnail}
-										alt=""
-										class="size-full object-cover"
-										referrerpolicy="no-referrer"
-									/>
-								{:else}
-									<span class="icon-[mingcute--video-line] size-5 text-white/30"></span>
-								{/if}
-							</div>
-							<div class="min-w-0">
-								<p class="truncate font-semibold" title={job.info.title}>{job.info.title}</p>
-								<p class="text-xs text-secondary-600">{job.info.site} · {summary(job)}</p>
-								{#if job.status === 'done' && job.note}
-									<p class="flex items-center gap-1 text-xs text-amber-200/90" title={job.note}>
-										<span class="icon-[mingcute--information-line] size-3.5 shrink-0"></span>
-										<span class="truncate">{job.note}</span>
-									</p>
-								{/if}
-							</div>
-						</div>
-
-						<div class="flex flex-wrap items-center justify-end gap-2 text-sm">
-							{#if job.status === 'ready'}
-								<!-- (a clip's scene: filled in, started by hand) -->
-								<button
-									class="h-8 px-3 rounded-full font-semibold text-white/70 hover:text-white bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
-									title="Fill it in above, to change its part, name or format"
-									onclick={() => changeScene(job)}
-								>
-									Change
-								</button>
-								<button
-									class="h-8 px-3 flex items-center gap-1.5 rounded-full font-semibold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer transition"
-									onclick={() => startReady([job.id])}
-								>
-									<span class="icon-[mingcute--download-3-line] size-4"></span>
-									Download
-								</button>
-							{:else if job.status === 'waiting'}
-								<span class="text-white/50">Waiting…</span>
-							{:else if job.status === 'working'}
-								<div class="w-64 flex flex-col gap-1">
-									<div
-										class="h-1.5 rounded-full bg-white/10 overflow-hidden"
-										role="progressbar"
-										aria-label="Downloading {job.info.title}"
-										aria-valuemin="0"
-										aria-valuemax="100"
-										aria-valuenow={job.percent === null ? undefined : Math.round(job.percent)}
-										aria-valuetext={doing(job)}
-									>
-										{#if (job.phase === 'download' || job.phase === 'editing') && job.percent !== null}
-											<div
-												class="h-full rounded-full bg-rose-400 transition-[width]"
-												style="width: {job.percent}%"
-											></div>
-										{:else}
-											<div class="h-full w-full rounded-full bg-rose-400/50 animate-pulse"></div>
-										{/if}
-									</div>
-									<p class="text-xs text-white/60 tabular-nums truncate" title={doing(job)}>
-										{doing(job)}
-									</p>
-								</div>
-							{:else if job.status === 'done' && job.missing}
-								<span
-									class="flex items-center gap-1.5 text-white/50"
-									title="It's not in Stosufy/Downloads any more"
-								>
-									<span class="icon-[mingcute--file-unknown-line] size-4 shrink-0"></span>
-									Moved or deleted
-								</span>
-								<button
-									class="h-8 px-3 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
-									onclick={() => retry(job.id)}
-								>
-									Download again
-								</button>
-							{:else if job.status === 'done'}
-								<button
-									class="h-8 pl-2.5 pr-3 flex items-center gap-1.5 rounded-full font-semibold text-emerald-300 bg-emerald-400/10 hover:bg-emerald-400/20 cursor-pointer transition"
-									title="Drag it out into a chat or a folder, or click to show it in its folder"
-									use:dragOut={job.saved.map((file) => file.path)}
-									onclick={() => show(job.saved[0]?.path)}
-								>
-									<span class="icon-[mingcute--check-circle-fill] size-4"></span>
-									<span class="max-w-56 truncate">
-										{job.saved.length === 1 ? job.saved[0].name : `${job.saved.length} files`}
-									</span>
-								</button>
-								<CopyButton files={job.saved} />
-								{#if canEdit && job.saved.length === 1}
-									<button
-										class="h-8 px-3 flex items-center gap-1.5 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
-										title="Open it in the file editor: cut, fade, turn, …"
-										onclick={() => handOver('edit', asFiles(job))}
-									>
-										<span class="icon-[mingcute--scissors-line] size-4"></span>
-										Edit
-									</button>
-								{/if}
-								{#if canConvert}
-									<button
-										class="h-8 px-3 flex items-center gap-1.5 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
-										title="Make it into another format in the file converter"
-										onclick={() => handOver('convert', asFiles(job))}
-									>
-										<span class="icon-[mingcute--transfer-line] size-4"></span>
-										Convert
-									</button>
-								{/if}
-							{:else if job.status === 'failed'}
-								<span class="max-w-96 flex items-center gap-1.5 text-red-300" title={job.error}>
-									<span class="icon-[mingcute--warning-line] size-4 shrink-0"></span>
-									<span class="line-clamp-2">{job.error}</span>
-								</span>
-								<button
-									class="h-8 px-3 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
-									onclick={() => retry(job.id)}
-								>
-									Try again
-								</button>
-							{/if}
-							{#if job.status === 'working' || job.status === 'waiting'}
-								<button
-									class="size-8 grid place-items-center rounded-full text-white/55 hover:text-white hover:bg-white/10 cursor-pointer transition"
-									aria-label="Stop {job.info.title}"
-									title="Stop"
-									onclick={() => stop(job.id)}
-								>
-									<span class="icon-[mingcute--stop-circle-line] size-4"></span>
-								</button>
-							{:else}
-								<button
-									class="size-8 grid place-items-center rounded-full text-white/55 hover:text-white hover:bg-white/10 cursor-pointer transition"
-									aria-label="Remove {job.info.title}"
-									title="Take it off the list (the file stays)"
-									onclick={() => removeDownload(job.id)}
-								>
-									<span class="icon-[mingcute--close-line] size-4"></span>
-								</button>
-							{/if}
-						</div>
-					</li>
+				{#each rows as { id, jobs, group } (id)}
+					{#if group}
+						<PlaylistRow
+							{id}
+							{jobs}
+							summary={summary(jobs[0])}
+							{row}
+							onshow={show}
+							onconvert={canConvert
+								? (done) => handOver('convert', done.flatMap(asFiles))
+								: undefined}
+						/>
+					{:else}
+						{@render row(jobs[0])}
+					{/if}
 				{/each}
 			</ul>
 		{/if}
 	</div>
 </div>
+
+{#snippet row(job)}
+	<li
+		class="flex flex-wrap items-center gap-x-4 gap-y-2 p-3 rounded-xl bg-white/[0.04] ring-1 ring-white/5"
+		aria-label={job.info.title}
+		data-status={job.status}
+	>
+		<div class="min-w-0 flex-1 basis-64 flex items-center gap-3">
+			<div
+				class="w-20 aspect-video shrink-0 rounded-md bg-black/40 overflow-hidden grid place-items-center"
+			>
+				{#if job.info.thumbnail}
+					<img
+						src={job.info.thumbnail}
+						alt=""
+						class="size-full object-cover"
+						referrerpolicy="no-referrer"
+					/>
+				{:else}
+					<span class="icon-[mingcute--video-line] size-5 text-white/30"></span>
+				{/if}
+			</div>
+			<div class="min-w-0">
+				<p class="truncate font-semibold" title={job.info.title}>{job.info.title}</p>
+				<p class="text-xs text-secondary-600">{job.info.site} · {summary(job)}</p>
+				{#if job.status === 'done' && job.note}
+					<p class="flex items-center gap-1 text-xs text-amber-200/90" title={job.note}>
+						<span class="icon-[mingcute--information-line] size-3.5 shrink-0"></span>
+						<span class="truncate">{job.note}</span>
+					</p>
+				{/if}
+			</div>
+		</div>
+
+		<div class="flex flex-wrap items-center justify-end gap-2 text-sm">
+			{#if job.status === 'ready'}
+				<!-- (a clip's scene: filled in, started by hand) -->
+				<button
+					class="h-8 px-3 rounded-full font-semibold text-white/70 hover:text-white bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
+					title="Fill it in above, to change its part, name or format"
+					onclick={() => changeScene(job)}
+				>
+					Change
+				</button>
+				<button
+					class="h-8 px-3 flex items-center gap-1.5 rounded-full font-semibold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer transition"
+					onclick={() => startReady([job.id])}
+				>
+					<span class="icon-[mingcute--download-3-line] size-4"></span>
+					Download
+				</button>
+			{:else if job.status === 'waiting'}
+				<span class="text-white/50">Waiting…</span>
+			{:else if job.status === 'working'}
+				<div class="w-64 flex flex-col gap-1">
+					<div
+						class="h-1.5 rounded-full bg-white/10 overflow-hidden"
+						role="progressbar"
+						aria-label="Downloading {job.info.title}"
+						aria-valuemin="0"
+						aria-valuemax="100"
+						aria-valuenow={job.percent === null ? undefined : Math.round(job.percent)}
+						aria-valuetext={doing(job)}
+					>
+						{#if (job.phase === 'download' || job.phase === 'editing') && job.percent !== null}
+							<div
+								class="h-full rounded-full bg-rose-400 transition-[width]"
+								style="width: {job.percent}%"
+							></div>
+						{:else}
+							<div class="h-full w-full rounded-full bg-rose-400/50 animate-pulse"></div>
+						{/if}
+					</div>
+					<p class="text-xs text-white/60 tabular-nums truncate" title={doing(job)}>
+						{doing(job)}
+					</p>
+				</div>
+			{:else if job.status === 'done' && job.missing}
+				<span
+					class="flex items-center gap-1.5 text-white/50"
+					title="It's not in Stosufy/Downloads any more"
+				>
+					<span class="icon-[mingcute--file-unknown-line] size-4 shrink-0"></span>
+					Moved or deleted
+				</span>
+				<button
+					class="h-8 px-3 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
+					onclick={() => retry(job.id)}
+				>
+					Download again
+				</button>
+			{:else if job.status === 'done'}
+				<button
+					class="h-8 pl-2.5 pr-3 flex items-center gap-1.5 rounded-full font-semibold text-emerald-300 bg-emerald-400/10 hover:bg-emerald-400/20 cursor-pointer transition"
+					title="Drag it out into a chat or a folder, or click to show it in its folder"
+					use:dragOut={job.saved.map((file) => file.path)}
+					onclick={() => show(job.saved[0]?.path)}
+				>
+					<span class="icon-[mingcute--check-circle-fill] size-4"></span>
+					<span class="max-w-56 truncate">
+						{job.saved.length === 1
+							? job.group
+								? job.saved[0].name.split('/').pop()
+								: job.saved[0].name
+							: `${job.saved.length} files`}
+					</span>
+				</button>
+				<CopyButton files={job.saved} />
+				{#if canEdit && job.saved.length === 1}
+					<button
+						class="h-8 px-3 flex items-center gap-1.5 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
+						title="Open it in the file editor: cut, fade, turn, …"
+						onclick={() => handOver('edit', asFiles(job))}
+					>
+						<span class="icon-[mingcute--scissors-line] size-4"></span>
+						Edit
+					</button>
+				{/if}
+				{#if canConvert}
+					<button
+						class="h-8 px-3 flex items-center gap-1.5 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
+						title="Make it into another format in the file converter"
+						onclick={() => handOver('convert', asFiles(job))}
+					>
+						<span class="icon-[mingcute--transfer-line] size-4"></span>
+						Convert
+					</button>
+				{/if}
+			{:else if job.status === 'failed'}
+				<span class="max-w-96 flex items-center gap-1.5 text-red-300" title={job.error}>
+					<span class="icon-[mingcute--warning-line] size-4 shrink-0"></span>
+					<span class="line-clamp-2">{job.error}</span>
+				</span>
+				<button
+					class="h-8 px-3 rounded-full font-semibold bg-white/[0.08] hover:bg-white/15 cursor-pointer transition"
+					onclick={() => retry(job.id)}
+				>
+					Try again
+				</button>
+			{/if}
+			{#if job.status === 'working' || job.status === 'waiting'}
+				<button
+					class="size-8 grid place-items-center rounded-full text-white/55 hover:text-white hover:bg-white/10 cursor-pointer transition"
+					aria-label="Stop {job.info.title}"
+					title="Stop"
+					onclick={() => stop(job.id)}
+				>
+					<span class="icon-[mingcute--stop-circle-line] size-4"></span>
+				</button>
+			{:else}
+				<button
+					class="size-8 grid place-items-center rounded-full text-white/55 hover:text-white hover:bg-white/10 cursor-pointer transition"
+					aria-label="Remove {job.info.title}"
+					title="Take it off the list (the file stays)"
+					onclick={() => removeDownload(job.id)}
+				>
+					<span class="icon-[mingcute--close-line] size-4"></span>
+				</button>
+			{/if}
+		</div>
+	</li>
+{/snippet}

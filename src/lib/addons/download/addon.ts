@@ -10,6 +10,7 @@ export default {
 		'YouTube, Twitch VODs and clips, TikTok, SoundCloud, X and hundreds more',
 		'MP4 that plays everywhere, or the best quality there is (up to 8K)',
 		'Only the sound: MP3, M4A, Opus, FLAC or WAV, with its cover',
+		'Whole playlists and channels: as many videos as you like, one after another',
 		'Only a part: from–to, cut exactly, without downloading the rest',
 		'Straight on to the file editor or the converter'
 	],

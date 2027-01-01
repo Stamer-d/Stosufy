@@ -82,7 +82,7 @@ function tauri({ online, writes }) {
 				}
 			};
 			if (yt && cmd === 'ytdlp_info') {
-				(yt.looked ??= []).push({ url: args.url, cookies: args.cookies });
+				(yt.looked ??= []).push({ url: args.url, cookies: args.cookies, whole: args.whole });
 				await tell(
 					args.id,
 					yt.lookSteps?.map((step) => ({ phase: 'step', step }))
@@ -92,7 +92,7 @@ function tauri({ online, writes }) {
 				// (an error, unless signed in as that error's browser wants)
 				if (yt.errors?.[args.url] && yt.unlocks?.[args.url] !== args.cookies)
 					throw yt.errors[args.url];
-				return JSON.stringify(yt.infos[args.url]);
+				return JSON.stringify((args.whole && yt.wholes?.[args.url]) || yt.infos[args.url]);
 			}
 			if (yt && cmd === 'ytdlp_cancel') return void yt.cancel?.(args.id);
 			if (yt && cmd === 'ytdlp_download') {
@@ -103,9 +103,15 @@ function tauri({ online, writes }) {
 					return new Promise(
 						(resolve) => (yt.cancel = () => resolve({ files: [], cancelled: true }))
 					);
+				// (what goes wrong with it: one each time it's asked for, then it works)
+				const wrong = yt.failures?.[args.request.url]?.shift();
+				if (wrong) throw wrong;
 				await tell(args.id, yt.progress);
 				if (yt.hold) await new Promise((done) => setTimeout(done, yt.hold));
-				const info = yt.infos[args.request.url];
+				// (a playlist's videos: as the playlist says)
+				const info = yt.infos[args.request.url] ?? {
+					title: yt.titles?.[args.request.url] ?? 'Untitled'
+				};
 				const ext = args.request.kind === 'audio' ? args.request.format : args.request.format;
 				const path = `/home/tester/Stosufy/tmp/downloads/${args.id}/${info.title}.${ext}`;
 				written[path] = new Uint8Array(yt.file ?? [1, 2, 3]);

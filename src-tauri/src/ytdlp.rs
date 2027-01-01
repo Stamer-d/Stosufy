@@ -1258,6 +1258,14 @@ pub fn explain(log: &str) -> String {
     if has(&["full disk access", "operation not permitted"]) && lower.contains("cookie") {
         return "Safari's sign-in can't be read without Full Disk Access for Stosufy (in the system settings)".into();
     }
+    // (YouTube after some hundred videos in an hour: said as "Video unavailable … rate-limited",
+    // or as a check; the page waits and goes on, see jobs.ts)
+    if has(&["rate-limited", "http error 429", "too many requests"]) {
+        return "The site says too many downloads at once: wait a bit and try again".into();
+    }
+    if has(&["not a bot"]) {
+        return "YouTube wants to know it isn't a bot: wait a bit, or choose your browser under \"Signed in\"".into();
+    }
     if has(&[
         "sign in to confirm",
         "login required",
@@ -1287,9 +1295,6 @@ pub fn explain(log: &str) -> String {
     }
     if has(&["unsupported url"]) {
         return "This site isn't one it can download from".into();
-    }
-    if has(&["http error 429", "too many requests"]) {
-        return "The site says too many downloads at once: wait a bit and try again".into();
     }
     if has(&["http error 403", "forbidden"]) {
         return "The site refused it (403): try again, or sign in with your browser".into();
@@ -1329,7 +1334,27 @@ fn runtime(app: &AppHandle) -> Result<(PathBuf, PathBuf, Option<PathBuf>), Strin
     Ok((binary, ffmpeg, deno.is_file().then_some(deno)))
 }
 
-/// What a link is: a video's (or a playlist's) information, as yt-dlp's JSON
+/// A YouTube mix ("list=RD…") never ends: at most this many of its videos
+const MIX: &str = "1:200";
+
+/// How a link is looked at: a video in a playlist (YouTube's "watch?v=…&list=…") as just the
+/// video, or (`whole`) as the playlist it's in
+pub fn info_args(url: &str, whole: bool) -> Vec<String> {
+    let mut args = vec!["-J"];
+    if whole {
+        args.push("--yes-playlist");
+        if url.contains("list=RD") {
+            args.extend(["-I", MIX]);
+        }
+    } else {
+        args.push("--no-playlist");
+    }
+    args.extend(["--flat-playlist", "--no-warnings", "--", url]);
+    args.into_iter().map(String::from).collect()
+}
+
+/// What a link is: a video's (or a playlist's) information, as yt-dlp's JSON; `whole`: of the
+/// playlist the link's video is in
 #[tauri::command]
 pub async fn ytdlp_info(
     app: AppHandle,
@@ -1337,23 +1362,13 @@ pub async fn ytdlp_info(
     id: String,
     url: String,
     cookies: Option<String>,
+    whole: Option<bool>,
 ) -> Result<String, String> {
     check_url(&url)?;
     check_browser(&cookies)?;
     let (binary, ffmpeg, deno) = runtime(&app)?;
     let mut args = common_args(&ffmpeg, deno.as_deref(), &cookies, &cookies_path(&app)?);
-    args.extend(
-        [
-            "-J",
-            "--no-playlist",
-            "--flat-playlist",
-            "--no-warnings",
-            "--",
-            &url,
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
+    args.extend(info_args(&url, whole.unwrap_or(false)));
     let running = state.running.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut json = String::new();
@@ -2213,6 +2228,30 @@ mod tests {
             .unwrap(),
         );
         assert!(original.contains("-x --audio-format best"), "{original}");
+    }
+
+    #[test]
+    fn too_much_is_not_the_videos_fault() {
+        let limited = "ERROR: [youtube] abc: Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour.";
+        assert!(explain(limited).contains("too many downloads"));
+        let bot = "ERROR: [youtube] abc: Sign in to confirm you\u{2019}re not a bot. Use --cookies";
+        assert!(explain(bot).contains("isn't a bot"));
+        assert!(explain("ERROR: [youtube] abc: Sign in to confirm your age").contains("signed in"));
+        assert!(explain("ERROR: [youtube] abc: Video unavailable").contains("isn't available"));
+    }
+
+    #[test]
+    fn a_video_or_the_playlist_it_is_in() {
+        let list = "https://www.youtube.com/watch?v=abc&list=PL1";
+        let text = joined(&info_args(list, false));
+        assert!(text.contains("--no-playlist") && !text.contains("--yes-playlist"));
+        let text = joined(&info_args(list, true));
+        assert!(text.contains("--yes-playlist") && !text.contains("--no-playlist"));
+        assert!(!text.contains("-I"), "a playlist: all of it");
+        assert!(text.ends_with(&format!("-- {list}")));
+        // (a mix has no end)
+        let mix = joined(&info_args("https://www.youtube.com/watch?v=abc&list=RDabc", true));
+        assert!(mix.contains("-I 1:200"));
     }
 
     #[test]

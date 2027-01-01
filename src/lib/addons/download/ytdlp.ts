@@ -264,6 +264,21 @@ export interface LinkInfo {
 	live: boolean;
 	/** A playlist's videos */
 	count: number;
+	/**
+	 * A playlist's videos, each with a link of its own: each can be a download of its own (not
+	 * there where they have none, a post's several videos, say: then it's downloaded as one)
+	 */
+	entries?: PlaylistEntry[];
+}
+
+/** A video of a playlist, as the playlist lists it */
+export interface PlaylistEntry {
+	url: string;
+	/** null: the playlist doesn't say */
+	title: string | null;
+	thumbnail: string | null;
+	uploader: string | null;
+	duration: number;
 }
 
 interface RawFormat {
@@ -282,6 +297,7 @@ interface RawFormat {
 interface RawInfo {
 	_type?: string;
 	title?: string;
+	url?: string;
 	webpage_url?: string;
 	original_url?: string;
 	thumbnail?: string;
@@ -295,7 +311,7 @@ interface RawInfo {
 	formats?: RawFormat[];
 	vcodec?: string | null;
 	height?: number | null;
-	entries?: RawInfo[];
+	entries?: (RawInfo | null)[];
 	playlist_count?: number;
 }
 
@@ -370,9 +386,42 @@ function qualitiesOf(formats: RawFormat[], duration: number): Quality[] {
 	return [...byHeight.values()].sort((a, b) => b.height - a.height || b.fps - a.fps);
 }
 
+/** A playlist's videos, in order, each once; those of the playlists in it too (a channel's
+ * videos, streams and Shorts) */
+function videosIn(raw: RawInfo): RawInfo[] {
+	return (raw.entries ?? []).flatMap((entry) =>
+		!entry ? [] : entry.entries ? videosIn(entry) : [entry]
+	);
+}
+
+/** A playlist's videos as downloads of their own; undefined where one has no link of its own */
+function entriesOf(videos: RawInfo[]): PlaylistEntry[] | undefined {
+	const entries = new Map<string, PlaylistEntry>();
+	for (const video of videos) {
+		const own = video._type === 'url' || video._type === 'url_transparent';
+		if (!own || !/^https?:\/\//i.test(video.url ?? '')) return undefined;
+		if (entries.has(video.url!)) continue;
+		entries.set(video.url!, {
+			url: video.url!,
+			title: video.title ?? null,
+			// (YouTube's without its long signature: there without it too)
+			thumbnail:
+				(video.thumbnail ?? video.thumbnails?.at(-1)?.url)?.replace(
+					/^(https:\/\/i\.ytimg\.com\/vi\/[^?]+)\?.*$/,
+					'$1'
+				) ?? null,
+			uploader: video.uploader ?? video.channel ?? null,
+			duration: video.duration ?? 0
+		});
+	}
+	return entries.size ? [...entries.values()] : undefined;
+}
+
 export function readInfo(raw: RawInfo, url: string): LinkInfo {
 	const playlist = raw._type === 'playlist';
-	const first = raw.entries?.[0];
+	const inIt = playlist ? videosIn(raw) : [];
+	const entries = entriesOf(inIt);
+	const first = inIt[0];
 	const thumbnail =
 		raw.thumbnail ??
 		raw.thumbnails?.at(-1)?.url ??
@@ -431,7 +480,8 @@ export function readInfo(raw: RawInfo, url: string): LinkInfo {
 		audioBytes: sounds.length ? Math.max(...sounds) : null,
 		video,
 		live: !!raw.is_live || raw.live_status === 'is_live',
-		count: raw.playlist_count ?? raw.entries?.length ?? 0
+		count: entries?.length ?? raw.playlist_count ?? inIt.length,
+		entries
 	};
 }
 
@@ -447,11 +497,15 @@ function listenToProgress() {
 const randomId = () => Math.random().toString(36).slice(2, 10);
 let lookingUp: string | null = null;
 
-/** What a link is (one at a time: a new one stops the one before); `onStep`: what it does */
+/**
+ * What a link is (one at a time: a new one stops the one before); `onStep`: what it does;
+ * `whole`: of a video in a playlist, the playlist
+ */
 export async function lookUp(
 	url: string,
 	cookies: string | null,
-	onStep: (step: Step) => void = () => {}
+	onStep: (step: Step) => void = () => {},
+	whole = false
 ): Promise<LinkInfo> {
 	await readyFor(url);
 	if (lookingUp) void invoke('ytdlp_cancel', { id: lookingUp }).catch(() => {});
@@ -459,7 +513,7 @@ export async function lookUp(
 	await listenToProgress();
 	handlers.set(id, (progress) => progress.step && onStep(progress.step));
 	try {
-		const json = await invoke<string>('ytdlp_info', { id, url, cookies });
+		const json = await invoke<string>('ytdlp_info', { id, url, cookies, whole });
 		return readInfo(JSON.parse(json), url);
 	} finally {
 		handlers.delete(id);

@@ -16,5 +16,6 @@ node addons.cjs
 node convert.cjs
 node edit.cjs
 node download.cjs
+node playlists.cjs
 node background.cjs
 node startup.cjs
